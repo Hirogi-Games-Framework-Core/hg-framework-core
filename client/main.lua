@@ -8,6 +8,10 @@ CreateThread(function()
     while not NetworkIsPlayerActive(PlayerId()) do
         Wait(100)
     end
+    -- With hg-multicharacter running, the selection screen triggers loading.
+    if GetResourceState('hg-multicharacter') == 'started' then
+        return
+    end
     TriggerServerEvent('hg-framework:server:playerReady')
 end)
 

@@ -48,14 +48,53 @@ AddEventHandler('playerConnecting', function(_, _, deferrals)
     end
 end)
 
-RegisterNetEvent('hg-framework:server:playerReady', function()
-    local src = source
+-- Load (or create) the row for `identifier` and build the player object.
+-- Multicharacter systems call this via the LoadCharacter export with a
+-- per-character identifier; the legacy single-character path uses the
+-- license directly.
+local function loadPlayer(src, identifier, displayName)
     if HG.Players[src] then
-        return
+        return false
     end
 
     while not loaded do
         Wait(100)
+    end
+
+    local row = PostgreSQL.single.await('SELECT * FROM players WHERE identifier = $1', { identifier })
+    if not row then
+        row = PostgreSQL.single.await(
+            'INSERT INTO players (identifier, name, money, bank) VALUES ($1, $2, $3, $4) RETURNING *',
+            { identifier, displayName or GetPlayerName(src), Config.startingCash, Config.startingBank }
+        )
+    end
+    if not row then
+        DropPlayer(src, 'Failed to load your character.')
+        return false
+    end
+
+    local player = CreatePlayer(src, identifier, row)
+    HG.Players[src] = player
+
+    player.Sync()
+    TriggerEvent('hg-framework:server:playerLoaded', src, player)
+
+    -- With hg-spawn running, the player picks a location instead of being
+    -- placed straight at their saved position.
+    if GetResourceState('hg-spawn') == 'started' then
+        TriggerClientEvent('hg-spawn:client:choose', src, player.position)
+    else
+        TriggerClientEvent('hg-framework:client:spawnAt', src, player.position or Config.defaultSpawn)
+    end
+    return true
+end
+
+RegisterNetEvent('hg-framework:server:playerReady', function()
+    local src = source
+
+    -- With hg-multicharacter running, character selection owns loading.
+    if GetResourceState('hg-multicharacter') == 'started' then
+        return
     end
 
     local identifier = GetPlayerIdentifierByType(src, 'license')
@@ -63,25 +102,22 @@ RegisterNetEvent('hg-framework:server:playerReady', function()
         DropPlayer(src, 'Could not determine your license identifier.')
         return
     end
+    loadPlayer(src, identifier)
+end)
 
-    local row = PostgreSQL.single.await('SELECT * FROM players WHERE identifier = $1', { identifier })
-    if not row then
-        row = PostgreSQL.single.await(
-            'INSERT INTO players (identifier, name, money, bank) VALUES ($1, $2, $3, $4) RETURNING *',
-            { identifier, GetPlayerName(src), Config.startingCash, Config.startingBank }
-        )
-    end
-    if not row then
-        DropPlayer(src, 'Failed to load your character.')
-        return
-    end
+-- Multicharacter integration (server-side callers only — never wire these
+-- to untrusted client input).
+exports('LoadCharacter', function(src, identifier, displayName)
+    return loadPlayer(src, identifier, displayName)
+end)
 
-    local player = CreatePlayer(src, identifier, row)
-    HG.Players[src] = player
-
-    player.Sync()
-    TriggerClientEvent('hg-framework:client:spawnAt', src, player.position or Config.defaultSpawn)
-    TriggerEvent('hg-framework:server:playerLoaded', src, player)
+exports('UnloadPlayer', function(src)
+    local player = HG.Players[src]
+    if not player then return false end
+    player.Save()
+    HG.Players[src] = nil
+    TriggerEvent('hg-framework:server:playerUnloaded', src)
+    return true
 end)
 
 AddEventHandler('playerDropped', function()
